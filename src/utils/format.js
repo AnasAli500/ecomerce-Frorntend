@@ -1,3 +1,5 @@
+import { API_ORIGIN } from '../services/api';
+
 export function money(value) {
   return new Intl.NumberFormat('en-US', {
     style: 'currency',
@@ -28,8 +30,11 @@ export function statusColor(status) {
 
 export function fileUrl(path) {
   if (!path) return '';
-  if (path.startsWith('http')) return path;
-  return `http://localhost:5000${path}`;
+  if (path.startsWith('http://') || path.startsWith('https://') || path.startsWith('blob:') || path.startsWith('data:')) {
+    return path;
+  }
+  const cleanPath = path.startsWith('/') ? path : `/${path}`;
+  return `${API_ORIGIN}${cleanPath}`;
 }
 
 export function getStockStatus(stock) {

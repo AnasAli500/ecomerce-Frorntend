@@ -23,7 +23,12 @@ export default function Login() {
       await login(email, password);
       toast.success('Welcome back to JILE Electronics!');
     } catch (err) {
-      setError(err.response?.data?.message || 'Invalid email or password.');
+      const message =
+        err.response?.data?.message ||
+        (err.code === 'ERR_NETWORK'
+          ? 'Unable to connect to the backend server. Please check backend deployment & CORS settings.'
+          : err.message || 'Invalid email or password.');
+      setError(message);
     } finally {
       setLoading(false);
     }

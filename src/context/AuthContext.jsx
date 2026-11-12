@@ -5,8 +5,14 @@ const AuthContext = createContext(null);
 
 export function AuthProvider({ children }) {
   const [user, setUser] = useState(() => {
-    const raw = localStorage.getItem('user');
-    return raw ? JSON.parse(raw) : null;
+    try {
+      const raw = localStorage.getItem('user');
+      return raw ? JSON.parse(raw) : null;
+    } catch (e) {
+      console.warn('Failed to parse cached user from localStorage:', e);
+      localStorage.removeItem('user');
+      return null;
+    }
   });
   const [loading, setLoading] = useState(true);
 
@@ -21,7 +27,8 @@ export function AuthProvider({ children }) {
         setUser(res.data.data.user);
         localStorage.setItem('user', JSON.stringify(res.data.data.user));
       })
-      .catch(() => {
+      .catch((err) => {
+        console.warn('Initial session validation failed:', err.message);
         localStorage.removeItem('token');
         localStorage.removeItem('user');
         setUser(null);
