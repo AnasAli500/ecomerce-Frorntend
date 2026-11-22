@@ -16,9 +16,12 @@ import {
   Layers,
   Sparkles,
   Award,
+  CreditCard,
+  Filter,
 } from 'lucide-react';
 import api from '../../services/api';
 import PageHeader from '../../components/PageHeader';
+import Badge from '../../components/Badge';
 import { money, formatDate } from '../../utils/format';
 
 function formatInputDate(d) {
@@ -56,6 +59,8 @@ function computeProfitFromSales(rawSales = []) {
   let totalRevenue = 0;
   let totalCost = 0;
   let totalProfit = 0;
+  let totalDebt = 0;
+  let totalPaid = 0;
 
   const sales = (rawSales || []).map((sale) => {
     const orderDiscount = roundMoney(Number(sale.discount ?? sale.orderDiscount ?? 0));
@@ -123,9 +128,26 @@ function computeProfitFromSales(rawSales = []) {
       saleProfit = roundMoney(lineProfitsSum - orderDiscount);
     }
 
+    const paid = roundMoney(Number(sale.paid ?? 0));
+    const total = roundMoney(Number(sale.total ?? saleRevenue));
+    const debt = roundMoney(
+      sale.debt !== undefined && sale.debt !== null
+        ? Number(sale.debt)
+        : Math.max(total - paid, 0)
+    );
+
+    let paymentStatus = sale.paymentStatus;
+    if (!paymentStatus) {
+      if (debt <= 0) paymentStatus = 'Paid';
+      else if (paid > 0) paymentStatus = 'Partial';
+      else paymentStatus = 'Unpaid';
+    }
+
     totalRevenue += saleRevenue;
     totalCost += saleCost;
     totalProfit += saleProfit;
+    totalDebt += debt;
+    totalPaid += paid;
 
     return {
       saleId: sale._id ? String(sale._id) : (sale.saleId || ''),
@@ -139,6 +161,10 @@ function computeProfitFromSales(rawSales = []) {
       saleRevenue,
       saleCost,
       saleProfit,
+      total,
+      paid,
+      debt,
+      paymentStatus,
       items,
     };
   });
@@ -148,6 +174,8 @@ function computeProfitFromSales(rawSales = []) {
       totalRevenue: roundMoney(totalRevenue),
       totalCost: roundMoney(totalCost),
       totalProfit: roundMoney(totalProfit),
+      totalDebt: roundMoney(totalDebt),
+      totalPaid: roundMoney(totalPaid),
       salesCount: sales.length,
     },
     sales,
@@ -166,7 +194,8 @@ export default function ProfitReport() {
   const [error, setError] = useState(null);
 
   const [search, setSearch] = useState('');
-  const [sortBy, setSortBy] = useState('newest'); // 'newest' | 'profit-desc' | 'profit-asc'
+  const [debtFilter, setDebtFilter] = useState('all'); // 'all' | 'debt' | 'paid' | 'partial' | 'unpaid'
+  const [sortBy, setSortBy] = useState('newest'); // 'newest' | 'profit-desc' | 'profit-asc' | 'debt-desc' | 'debt-asc'
   const [expandedSaleIds, setExpandedSaleIds] = useState({});
 
   const loadData = async (fromDate, toDate) => {
@@ -271,33 +300,82 @@ export default function ProfitReport() {
     }));
   };
 
+  // Compute status counts for filtering
+  const counts = useMemo(() => {
+    if (!data?.sales) return { all: 0, debt: 0, paid: 0, partial: 0, unpaid: 0 };
+    let debt = 0;
+    let paid = 0;
+    let partial = 0;
+    let unpaid = 0;
+    data.sales.forEach((s) => {
+      const d = Number(s.debt || 0);
+      const st = (s.paymentStatus || '').toLowerCase();
+      if (d > 0 || st === 'unpaid' || st === 'partial') debt++;
+      if (st === 'paid' && d <= 0) paid++;
+      else if (st === 'partial') partial++;
+      else if (st === 'unpaid') unpaid++;
+    });
+    return {
+      all: data.sales.length,
+      debt,
+      paid,
+      partial,
+      unpaid,
+    };
+  }, [data?.sales]);
+
   // Filter and sort sales
   const filteredSales = useMemo(() => {
     if (!data?.sales) return [];
     let list = [...data.sales];
+
+    // Debt / payment status filter
+    if (debtFilter === 'debt') {
+      list = list.filter(
+        (sale) =>
+          Number(sale.debt || 0) > 0 ||
+          (sale.paymentStatus || '').toLowerCase() === 'unpaid' ||
+          (sale.paymentStatus || '').toLowerCase() === 'partial'
+      );
+    } else if (debtFilter === 'paid') {
+      list = list.filter(
+        (sale) =>
+          (sale.paymentStatus || '').toLowerCase() === 'paid' &&
+          Number(sale.debt || 0) <= 0
+      );
+    } else if (debtFilter === 'partial') {
+      list = list.filter((sale) => (sale.paymentStatus || '').toLowerCase() === 'partial');
+    } else if (debtFilter === 'unpaid') {
+      list = list.filter((sale) => (sale.paymentStatus || '').toLowerCase() === 'unpaid');
+    }
 
     const term = search.trim().toLowerCase();
     if (term) {
       list = list.filter((sale) => {
         const matchCustomer = (sale.customerName || '').toLowerCase().includes(term);
         const matchInvoice = (sale.invoiceNo || '').toLowerCase().includes(term);
-        const matchProduct = (sale.items || []).some((item) =>
-          (item.productName || '').toLowerCase().includes(term) ||
-          (item.categoryName || '').toLowerCase().includes(term)
+        const matchStatus = (sale.paymentStatus || '').toLowerCase().includes(term);
+        const matchDebt = (term === 'debt' || term === 'deyn') && Number(sale.debt || 0) > 0;
+        const matchProduct = (sale.items || []).some(
+          (item) =>
+            (item.productName || '').toLowerCase().includes(term) ||
+            (item.categoryName || '').toLowerCase().includes(term)
         );
-        return matchCustomer || matchInvoice || matchProduct;
+        return matchCustomer || matchInvoice || matchStatus || matchDebt || matchProduct;
       });
     }
 
     list.sort((a, b) => {
       if (sortBy === 'profit-desc') return b.saleProfit - a.saleProfit;
       if (sortBy === 'profit-asc') return a.saleProfit - b.saleProfit;
+      if (sortBy === 'debt-desc') return (b.debt || 0) - (a.debt || 0);
+      if (sortBy === 'debt-asc') return (a.debt || 0) - (b.debt || 0);
       if (sortBy === 'newest') return new Date(b.date) - new Date(a.date);
       return 0;
     });
 
     return list;
-  }, [data?.sales, search, sortBy]);
+  }, [data?.sales, search, sortBy, debtFilter]);
 
   // Aggregate top profitable products for the selected period
   const topProducts = useMemo(() => {
@@ -339,6 +417,8 @@ export default function ProfitReport() {
     totalRevenue: 0,
     totalCost: 0,
     totalProfit: 0,
+    totalDebt: 0,
+    totalPaid: 0,
     salesCount: 0,
   };
 
@@ -443,8 +523,8 @@ export default function ProfitReport() {
       {/* Summary Cards */}
       {loading && !data ? (
         /* Loading Skeleton for Summary Cards */
-        <div className="grid gap-4 grid-cols-1 sm:grid-cols-2 lg:grid-cols-4">
-          {[1, 2, 3, 4].map((i) => (
+        <div className="grid gap-4 grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-5">
+          {[1, 2, 3, 4, 5].map((i) => (
             <div
               key={i}
               className="animate-pulse rounded-2xl border border-slate-200/80 bg-white p-5 dark:border-slate-800/80 dark:bg-slate-900"
@@ -458,7 +538,7 @@ export default function ProfitReport() {
           ))}
         </div>
       ) : (
-        <div className="grid gap-4 grid-cols-1 sm:grid-cols-2 lg:grid-cols-4">
+        <div className="grid gap-4 grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-5">
           {/* Total Revenue */}
           <div className="group relative overflow-hidden rounded-2xl border border-slate-200/80 bg-white p-5 shadow-card transition-all duration-300 hover:-translate-y-1 hover:shadow-xl dark:border-slate-800/80 dark:bg-slate-900">
             <div className="flex items-center justify-between">
@@ -535,6 +615,45 @@ export default function ProfitReport() {
             />
           </div>
 
+          {/* Customer Debt */}
+          <div className="group relative overflow-hidden rounded-2xl border border-slate-200/80 bg-white p-5 shadow-card transition-all duration-300 hover:-translate-y-1 hover:shadow-xl dark:border-slate-800/80 dark:bg-slate-900">
+            <div className="flex items-center justify-between">
+              <p className="text-xs font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400">
+                Customer Debt
+              </p>
+              <div
+                className={`flex h-10 w-10 items-center justify-center rounded-xl ${
+                  Number(summary.totalDebt || 0) > 0
+                    ? 'bg-rose-50 text-rose-600 dark:bg-rose-950/40 dark:text-rose-400'
+                    : 'bg-emerald-50 text-emerald-600 dark:bg-emerald-950/40 dark:text-emerald-400'
+                }`}
+              >
+                <CreditCard size={20} />
+              </div>
+            </div>
+            <div className="mt-3">
+              <h3
+                className={`text-2xl font-extrabold tracking-tight ${
+                  Number(summary.totalDebt || 0) > 0
+                    ? 'text-rose-600 dark:text-rose-400'
+                    : 'text-slate-900 dark:text-white'
+                }`}
+              >
+                {money(summary.totalDebt || 0)}
+              </h3>
+              <p className="mt-0.5 text-[11px] font-medium text-slate-400">
+                {counts.debt > 0 ? `${counts.debt} sale(s) with debt` : 'No debt in period'}
+              </p>
+            </div>
+            <div
+              className={`absolute bottom-0 left-0 right-0 h-1 bg-gradient-to-r ${
+                Number(summary.totalDebt || 0) > 0
+                  ? 'from-rose-500 to-amber-600'
+                  : 'from-emerald-500 to-teal-500'
+              } opacity-80 group-hover:opacity-100 transition-opacity`}
+            />
+          </div>
+
           {/* Number of Sales */}
           <div className="group relative overflow-hidden rounded-2xl border border-slate-200/80 bg-white p-5 shadow-card transition-all duration-300 hover:-translate-y-1 hover:shadow-xl dark:border-slate-800/80 dark:bg-slate-900">
             <div className="flex items-center justify-between">
@@ -549,6 +668,9 @@ export default function ProfitReport() {
               <h3 className="text-2xl font-extrabold tracking-tight text-slate-900 dark:text-white">
                 {summary.salesCount}
               </h3>
+              <p className="mt-0.5 text-[11px] font-medium text-slate-400">
+                {counts.paid} paid • {counts.debt} debt
+              </p>
             </div>
             <div className="absolute bottom-0 left-0 right-0 h-1 bg-gradient-to-r from-violet-500 to-purple-600 opacity-80 group-hover:opacity-100 transition-opacity" />
           </div>
@@ -557,47 +679,97 @@ export default function ProfitReport() {
 
       {/* Sales Profit Breakdown Section */}
       <div className="rounded-2xl border border-slate-200/80 bg-white p-6 shadow-card dark:border-slate-800/80 dark:bg-slate-900">
-        {/* Controls: Search & Sort */}
-        <div className="mb-6 flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
-          <div>
-            <h2 className="text-lg font-bold text-slate-900 dark:text-white flex items-center gap-2">
-              <Sparkles size={20} className="text-brand-500" />
-              Sales & Item Profit Details
-            </h2>
-            <p className="text-xs text-slate-500 dark:text-slate-400">
-              Click any sale row to expand and inspect individual line-item profitability
-            </p>
+        {/* Controls: Search, Debt Filters & Sort */}
+        <div className="mb-6 space-y-4">
+          <div className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
+            <div>
+              <h2 className="text-lg font-bold text-slate-900 dark:text-white flex items-center gap-2">
+                <Sparkles size={20} className="text-brand-500" />
+                Sales & Item Profit Details
+              </h2>
+              <p className="text-xs text-slate-500 dark:text-slate-400">
+                Click any sale row to expand and inspect individual line-item profitability and debt balance
+              </p>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-3">
+              {/* Search Input */}
+              <div className="relative min-w-[240px]">
+                <Search
+                  size={16}
+                  className="absolute left-3.5 top-1/2 -translate-y-1/2 text-slate-400"
+                />
+                <input
+                  type="text"
+                  placeholder="Search customer, invoice, debt..."
+                  value={search}
+                  onChange={(e) => setSearch(e.target.value)}
+                  className="input pl-9 py-2 text-xs"
+                />
+              </div>
+
+              {/* Sort Dropdown */}
+              <div className="flex items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3 py-1.5 text-xs dark:border-slate-800 dark:bg-slate-900">
+                <ArrowUpDown size={14} className="text-slate-400" />
+                <select
+                  value={sortBy}
+                  onChange={(e) => setSortBy(e.target.value)}
+                  className="bg-transparent font-semibold text-slate-700 outline-none dark:text-slate-200 cursor-pointer"
+                >
+                  <option value="newest">Sort: Newest First</option>
+                  <option value="profit-desc">Sort: Highest Profit</option>
+                  <option value="profit-asc">Sort: Lowest Profit</option>
+                  <option value="debt-desc">Sort: Highest Debt (Deyn)</option>
+                  <option value="debt-asc">Sort: Lowest Debt</option>
+                </select>
+              </div>
+            </div>
           </div>
 
-          <div className="flex flex-wrap items-center gap-3">
-            {/* Search Input */}
-            <div className="relative min-w-[220px]">
-              <Search
-                size={16}
-                className="absolute left-3.5 top-1/2 -translate-y-1/2 text-slate-400"
-              />
-              <input
-                type="text"
-                placeholder="Search customer, product, invoice..."
-                value={search}
-                onChange={(e) => setSearch(e.target.value)}
-                className="input pl-9 py-2 text-xs"
-              />
-            </div>
-
-            {/* Sort Dropdown */}
-            <div className="flex items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3 py-1.5 text-xs dark:border-slate-800 dark:bg-slate-900">
-              <ArrowUpDown size={14} className="text-slate-400" />
-              <select
-                value={sortBy}
-                onChange={(e) => setSortBy(e.target.value)}
-                className="bg-transparent font-semibold text-slate-700 outline-none dark:text-slate-200 cursor-pointer"
-              >
-                <option value="newest">Sort: Newest First</option>
-                <option value="profit-desc">Sort: Highest Profit</option>
-                <option value="profit-asc">Sort: Lowest Profit</option>
-              </select>
-            </div>
+          {/* Debt & Status Filter Pills */}
+          <div className="flex flex-wrap items-center gap-2 border-t border-slate-100 pt-3 dark:border-slate-800">
+            <span className="text-xs font-semibold text-slate-400 mr-1 flex items-center gap-1">
+              <Filter size={13} className="text-slate-400" /> Filter:
+            </span>
+            {[
+              { id: 'all', label: 'All Sales', count: counts.all },
+              {
+                id: 'debt',
+                label: 'With Debt (Deyn)',
+                count: counts.debt,
+                isDebt: true,
+                badgeColor: counts.debt > 0 ? 'bg-rose-500 text-white' : 'bg-slate-200 text-slate-700 dark:bg-slate-700 dark:text-slate-300',
+              },
+              { id: 'paid', label: 'Paid', count: counts.paid },
+              { id: 'partial', label: 'Partial', count: counts.partial },
+              { id: 'unpaid', label: 'Unpaid', count: counts.unpaid },
+            ].map((item) => {
+              const isActive = debtFilter === item.id;
+              return (
+                <button
+                  key={item.id}
+                  onClick={() => setDebtFilter(item.id)}
+                  className={`flex items-center gap-2 rounded-xl px-3.5 py-1.5 text-xs font-bold transition-all duration-200 ${
+                    isActive
+                      ? item.isDebt
+                        ? 'bg-rose-600 text-white shadow-md shadow-rose-500/25 ring-2 ring-rose-500/30'
+                        : 'bg-brand-600 text-white shadow-md shadow-brand-500/25 ring-2 ring-brand-500/30'
+                      : 'bg-slate-100 text-slate-600 hover:bg-slate-200 dark:bg-slate-800 dark:text-slate-300 dark:hover:bg-slate-700'
+                  }`}
+                >
+                  <span>{item.label}</span>
+                  <span
+                    className={`rounded-full px-1.5 py-0.5 text-[10px] font-extrabold ${
+                      isActive
+                        ? 'bg-white/20 text-white'
+                        : item.badgeColor || 'bg-slate-200 text-slate-700 dark:bg-slate-700 dark:text-slate-300'
+                    }`}
+                  >
+                    {item.count}
+                  </span>
+                </button>
+              );
+            })}
           </div>
         </div>
 
@@ -616,10 +788,14 @@ export default function ProfitReport() {
           <div className="rounded-2xl border border-dashed border-slate-300 p-12 text-center text-slate-500 dark:border-slate-800">
             <Package size={36} className="mx-auto mb-2 text-slate-400" />
             <p className="text-base font-bold text-slate-800 dark:text-slate-200">
-              No sales in this period
+              {debtFilter === 'debt'
+                ? 'No sales with debt found in this period'
+                : 'No sales in this period'}
             </p>
             <p className="mt-1 text-xs text-slate-400">
-              Try selecting a different date range or adjusting your search term.
+              {debtFilter !== 'all'
+                ? 'Try clicking "All Sales" or selecting a different date range.'
+                : 'Try selecting a different date range or adjusting your search term.'}
             </p>
           </div>
         ) : (
@@ -634,12 +810,16 @@ export default function ProfitReport() {
                   <th scope="col" className="whitespace-nowrap px-4 py-3.5 text-right">Revenue</th>
                   <th scope="col" className="whitespace-nowrap px-4 py-3.5 text-right">Cost</th>
                   <th scope="col" className="whitespace-nowrap px-4 py-3.5 text-right">Profit</th>
+                  <th scope="col" className="whitespace-nowrap px-4 py-3.5 text-right">Paid</th>
+                  <th scope="col" className="whitespace-nowrap px-4 py-3.5 text-right">Debt</th>
+                  <th scope="col" className="whitespace-nowrap px-4 py-3.5 text-center">Status</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100 bg-white dark:divide-slate-800/60 dark:bg-slate-900">
                 {filteredSales.map((sale) => {
                   const isExpanded = !!expandedSaleIds[sale.saleId];
                   const isSaleProfitPos = sale.saleProfit >= 0;
+                  const hasDebt = Number(sale.debt || 0) > 0;
 
                   return (
                     <Fragment key={sale.saleId}>
@@ -682,12 +862,27 @@ export default function ProfitReport() {
                             {money(sale.saleProfit)}
                           </span>
                         </td>
+                        <td className="whitespace-nowrap px-4 py-3.5 text-right font-medium text-slate-600 dark:text-slate-300">
+                          {money(sale.paid || 0)}
+                        </td>
+                        <td className="whitespace-nowrap px-4 py-3.5 text-right">
+                          {hasDebt ? (
+                            <span className="font-extrabold text-rose-600 dark:text-rose-400">
+                              {money(sale.debt)}
+                            </span>
+                          ) : (
+                            <span className="text-xs text-slate-400">$0.00</span>
+                          )}
+                        </td>
+                        <td className="whitespace-nowrap px-4 py-3.5 text-center">
+                          <Badge status={sale.paymentStatus}>{sale.paymentStatus || 'Paid'}</Badge>
+                        </td>
                       </tr>
 
                       {/* Expanded Sub-table */}
                       {isExpanded && (
                         <tr className="bg-slate-50/50 dark:bg-slate-950/50">
-                          <td colSpan={7} className="p-0">
+                          <td colSpan={10} className="p-0">
                             <div className="border-y border-slate-200/60 bg-slate-50/30 p-4 dark:border-slate-800/80 dark:bg-slate-950/40 sm:p-6">
                               <div className="rounded-xl border border-slate-200/80 bg-white p-4 shadow-sm dark:border-slate-800 dark:bg-slate-900">
                                 <div className="mb-3 flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 pb-2.5 dark:border-slate-800">
@@ -695,11 +890,14 @@ export default function ProfitReport() {
                                     <Layers size={14} className="text-brand-500" />
                                     Line Items Breakdown ({sale.items?.length || 0})
                                   </h4>
-                                  {sale.orderDiscount > 0 && (
-                                    <span className="rounded-md border border-amber-200 bg-amber-50 px-2 py-0.5 text-xs font-semibold text-amber-700 dark:border-amber-900 dark:bg-amber-950/50 dark:text-amber-300">
-                                      Order Discount: -{money(sale.orderDiscount)}
-                                    </span>
-                                  )}
+                                  <div className="flex items-center gap-2">
+                                    {sale.orderDiscount > 0 && (
+                                      <span className="rounded-md border border-amber-200 bg-amber-50 px-2 py-0.5 text-xs font-semibold text-amber-700 dark:border-amber-900 dark:bg-amber-950/50 dark:text-amber-300">
+                                        Order Discount: -{money(sale.orderDiscount)}
+                                      </span>
+                                    )}
+                                    <Badge status={sale.paymentStatus}>{sale.paymentStatus || 'Paid'}</Badge>
+                                  </div>
                                 </div>
 
                                 <div className="overflow-x-auto">
@@ -780,6 +978,25 @@ export default function ProfitReport() {
                                     >
                                       {money(sale.saleProfit)}
                                     </span>
+                                  </div>
+                                  <div className="text-slate-500 dark:text-slate-400">
+                                    Paid: <span className="font-bold text-slate-800 dark:text-slate-200">{money(sale.paid || 0)}</span>
+                                  </div>
+                                  <div className="text-slate-500 dark:text-slate-400">
+                                    Remaining Debt:{' '}
+                                    <span
+                                      className={`font-bold ${
+                                        Number(sale.debt || 0) > 0
+                                          ? 'text-rose-600 dark:text-rose-400'
+                                          : 'text-slate-800 dark:text-slate-200'
+                                      }`}
+                                    >
+                                      {money(sale.debt || 0)}
+                                    </span>
+                                  </div>
+                                  <div className="flex items-center gap-1.5">
+                                    <span className="text-slate-500 dark:text-slate-400">Status:</span>
+                                    <Badge status={sale.paymentStatus}>{sale.paymentStatus || 'Paid'}</Badge>
                                   </div>
                                 </div>
                               </div>
