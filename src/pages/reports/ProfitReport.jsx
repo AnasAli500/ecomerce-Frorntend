@@ -226,37 +226,96 @@ export default function ProfitReport() {
             result = res.data.data;
           }
         } catch (e2) {
-          // Fall through to robust sales list fallback
+          // Fall through to sales list fallback
         }
       }
 
-      // 3. Robust fallback: Fetch sales directly (guaranteed to work across all backend versions)
-      if (!result) {
-        const salesParams = { limit: 'all' };
-        if (fromDate && toDate) {
-          salesParams.from = fromDate;
-          salesParams.to = toDate;
+      // 3. Ensure all sales have accurate debt, paid, and paymentStatus from sales records
+      const hasDebtData =
+        result &&
+        Array.isArray(result.sales) &&
+        result.summary?.totalDebt !== undefined &&
+        result.sales.length > 0 &&
+        result.sales.every((s) => s.debt !== undefined && s.paymentStatus !== undefined);
+
+      if (!hasDebtData) {
+        try {
+          const salesParams = { limit: 'all' };
+          if (fromDate && toDate) {
+            salesParams.from = fromDate;
+            salesParams.to = toDate;
+          }
+          const salesRes = await api.get('/sales', { params: salesParams });
+          const rawSales = Array.isArray(salesRes.data?.data)
+            ? salesRes.data.data
+            : Array.isArray(salesRes.data)
+              ? salesRes.data
+              : [];
+
+          const salesMap = new Map();
+          rawSales.forEach((s) => {
+            if (s._id) salesMap.set(String(s._id), s);
+            if (s.invoiceNumber) salesMap.set(String(s.invoiceNumber), s);
+          });
+
+          if (result && Array.isArray(result.sales)) {
+            let totalDebt = 0;
+            let totalPaid = 0;
+
+            result.sales = result.sales.map((sale) => {
+              const raw = salesMap.get(String(sale.saleId)) || salesMap.get(String(sale.invoiceNo));
+              const paid = roundMoney(Number(raw?.paid ?? sale.paid ?? 0));
+              const total = roundMoney(Number(raw?.total ?? sale.total ?? sale.saleRevenue ?? 0));
+              const debt = roundMoney(
+                raw?.debt !== undefined && raw?.debt !== null
+                  ? Number(raw.debt)
+                  : sale.debt !== undefined && sale.debt !== null
+                    ? Number(sale.debt)
+                    : Math.max(total - paid, 0)
+              );
+
+              let pStatus = raw?.paymentStatus || sale.paymentStatus;
+              if (!pStatus) {
+                if (debt <= 0) pStatus = 'Paid';
+                else if (paid > 0) pStatus = 'Partial';
+                else pStatus = 'Unpaid';
+              }
+
+              totalDebt += debt;
+              totalPaid += paid;
+
+              return {
+                ...sale,
+                total,
+                paid,
+                debt,
+                paymentStatus: pStatus,
+              };
+            });
+
+            result.summary = {
+              ...result.summary,
+              totalDebt: roundMoney(totalDebt),
+              totalPaid: roundMoney(totalPaid),
+            };
+          } else {
+            // Apply strict date filtering
+            const fStart = fromDate ? new Date(`${fromDate}T00:00:00`) : null;
+            const fEnd = toDate ? new Date(`${toDate}T23:59:59.999`) : null;
+
+            const filtered = rawSales.filter((s) => {
+              if (!fStart && !fEnd) return true;
+              const sDate = new Date(s.date || s.createdAt);
+              if (fStart && sDate < fStart) return false;
+              if (fEnd && sDate > fEnd) return false;
+              return true;
+            });
+
+            result = computeProfitFromSales(filtered);
+          }
+        } catch (eSales) {
+          console.warn('Could not enrich sales with debt:', eSales);
         }
-        const salesRes = await api.get('/sales', { params: salesParams });
-        const rawSales = Array.isArray(salesRes.data?.data)
-          ? salesRes.data.data
-          : Array.isArray(salesRes.data)
-            ? salesRes.data
-            : [];
-
-        // Apply strict date filtering
-        const fStart = fromDate ? new Date(`${fromDate}T00:00:00`) : null;
-        const fEnd = toDate ? new Date(`${toDate}T23:59:59.999`) : null;
-
-        const filtered = rawSales.filter((s) => {
-          if (!fStart && !fEnd) return true;
-          const sDate = new Date(s.date || s.createdAt);
-          if (fStart && sDate < fStart) return false;
-          if (fEnd && sDate > fEnd) return false;
-          return true;
-        });
-
-        result = computeProfitFromSales(filtered);
       }
 
       setData(result);
