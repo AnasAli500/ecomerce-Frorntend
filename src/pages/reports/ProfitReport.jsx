@@ -18,6 +18,7 @@ import {
   Award,
   CreditCard,
   Filter,
+  Wallet,
 } from 'lucide-react';
 import api from '../../services/api';
 import PageHeader from '../../components/PageHeader';
@@ -318,6 +319,42 @@ export default function ProfitReport() {
         }
       }
 
+      // 4. Ensure expenses and netProfit are populated
+      if (result && !Array.isArray(result.expenses)) {
+        try {
+          const expParams = { limit: 500 };
+          if (fromDate) expParams.from = fromDate;
+          if (toDate) expParams.to = toDate;
+          const expRes = await api.get('/expenses', { params: expParams });
+          const rawExpenses = Array.isArray(expRes.data?.data)
+            ? expRes.data.data
+            : Array.isArray(expRes.data)
+              ? expRes.data
+              : [];
+          const totalExpenses = roundMoney(
+            rawExpenses.reduce((sum, exp) => sum + Number(exp.amount || 0), 0)
+          );
+          const grossProfit = Number(result.summary?.totalProfit || 0);
+          result.expenses = rawExpenses.map((exp) => ({
+            _id: exp._id,
+            name: exp.name,
+            category: exp.category,
+            amount: roundMoney(exp.amount),
+            description: exp.description || '',
+            date: exp.date,
+            createdBy: typeof exp.createdBy === 'object' ? exp.createdBy?.name || '' : '',
+          }));
+          result.summary = {
+            ...result.summary,
+            totalExpenses,
+            netProfit: roundMoney(grossProfit - totalExpenses),
+            expensesCount: rawExpenses.length,
+          };
+        } catch (eExp) {
+          console.warn('Could not load expenses for profit report:', eExp);
+        }
+      }
+
       setData(result);
     } catch (err) {
       console.error('Failed to load profit data:', err);
@@ -476,12 +513,26 @@ export default function ProfitReport() {
     totalRevenue: 0,
     totalCost: 0,
     totalProfit: 0,
+    totalExpenses: 0,
+    netProfit: 0,
+    expensesCount: 0,
     totalDebt: 0,
     totalPaid: 0,
     salesCount: 0,
   };
 
+  const expensesList = Array.isArray(data?.expenses) ? data.expenses : [];
+  const totalExpenses = roundMoney(
+    summary.totalExpenses !== undefined
+      ? summary.totalExpenses
+      : expensesList.reduce((sum, exp) => sum + Number(exp.amount || 0), 0)
+  );
+  const netProfit = roundMoney(
+    summary.netProfit !== undefined ? summary.netProfit : summary.totalProfit - totalExpenses
+  );
+
   const isProfitPositive = summary.totalProfit >= 0;
+  const isNetProfitPositive = netProfit >= 0;
 
   return (
     <div className="space-y-6">
@@ -582,8 +633,8 @@ export default function ProfitReport() {
       {/* Summary Cards */}
       {loading && !data ? (
         /* Loading Skeleton for Summary Cards */
-        <div className="grid gap-4 grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-5">
-          {[1, 2, 3, 4, 5].map((i) => (
+        <div className="grid gap-4 grid-cols-1 sm:grid-cols-2 lg:grid-cols-4">
+          {[1, 2, 3, 4, 5, 6, 7].map((i) => (
             <div
               key={i}
               className="animate-pulse rounded-2xl border border-slate-200/80 bg-white p-5 dark:border-slate-800/80 dark:bg-slate-900"
@@ -597,7 +648,7 @@ export default function ProfitReport() {
           ))}
         </div>
       ) : (
-        <div className="grid gap-4 grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-5">
+        <div className="grid gap-4 grid-cols-1 sm:grid-cols-2 lg:grid-cols-4">
           {/* Total Revenue */}
           <div className="group relative overflow-hidden rounded-2xl border border-slate-200/80 bg-white p-5 shadow-card transition-all duration-300 hover:-translate-y-1 hover:shadow-xl dark:border-slate-800/80 dark:bg-slate-900">
             <div className="flex items-center justify-between">
@@ -634,7 +685,7 @@ export default function ProfitReport() {
             <div className="absolute bottom-0 left-0 right-0 h-1 bg-gradient-to-r from-amber-500 to-orange-600 opacity-80 group-hover:opacity-100 transition-opacity" />
           </div>
 
-          {/* Total Profit */}
+          {/* Total Profit (Gross Sales Profit) */}
           <div
             className={`group relative overflow-hidden rounded-2xl border bg-white p-5 shadow-card transition-all duration-300 hover:-translate-y-1 hover:shadow-xl dark:bg-slate-900 ${
               isProfitPositive
@@ -666,10 +717,79 @@ export default function ProfitReport() {
               >
                 {money(summary.totalProfit)}
               </h3>
+              <p className="mt-0.5 text-[11px] font-medium text-slate-400">
+                Gross sales profit
+              </p>
             </div>
             <div
               className={`absolute bottom-0 left-0 right-0 h-1 bg-gradient-to-r ${
                 isProfitPositive ? 'from-emerald-500 to-teal-600' : 'from-rose-500 to-red-600'
+              } opacity-80 group-hover:opacity-100 transition-opacity`}
+            />
+          </div>
+
+          {/* Total Expenses */}
+          <div className="group relative overflow-hidden rounded-2xl border border-rose-200/80 bg-white p-5 shadow-card transition-all duration-300 hover:-translate-y-1 hover:shadow-xl dark:border-rose-900/40 dark:bg-slate-900">
+            <div className="flex items-center justify-between">
+              <p className="text-xs font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400">
+                Total Expenses
+              </p>
+              <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-rose-50 text-rose-500 dark:bg-rose-950/40">
+                <Wallet size={20} />
+              </div>
+            </div>
+            <div className="mt-3">
+              <h3 className="text-2xl font-extrabold tracking-tight text-rose-600 dark:text-rose-400">
+                {money(totalExpenses)}
+              </h3>
+              <p className="mt-0.5 text-[11px] font-medium text-slate-400">
+                {expensesList.length > 0
+                  ? `${expensesList.length} expense(s) in period`
+                  : 'No expenses in period'}
+              </p>
+            </div>
+            <div className="absolute bottom-0 left-0 right-0 h-1 bg-gradient-to-r from-rose-500 to-pink-600 opacity-80 group-hover:opacity-100 transition-opacity" />
+          </div>
+
+          {/* Net Profit (After Expenses) */}
+          <div
+            className={`group relative overflow-hidden rounded-2xl border bg-white p-5 shadow-card transition-all duration-300 hover:-translate-y-1 hover:shadow-xl dark:bg-slate-900 ${
+              isNetProfitPositive
+                ? 'border-teal-200 dark:border-teal-900/50'
+                : 'border-rose-200 dark:border-rose-900/50'
+            }`}
+          >
+            <div className="flex items-center justify-between">
+              <p className="text-xs font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400">
+                Net Profit
+              </p>
+              <div
+                className={`flex h-10 w-10 items-center justify-center rounded-xl ${
+                  isNetProfitPositive
+                    ? 'bg-teal-50 text-teal-600 dark:bg-teal-950/40 dark:text-teal-400'
+                    : 'bg-rose-50 text-rose-600 dark:bg-rose-950/40 dark:text-rose-400'
+                }`}
+              >
+                {isNetProfitPositive ? <TrendingUp size={20} /> : <TrendingDown size={20} />}
+              </div>
+            </div>
+            <div className="mt-3">
+              <h3
+                className={`text-2xl font-extrabold tracking-tight ${
+                  isNetProfitPositive
+                    ? 'text-teal-600 dark:text-teal-400'
+                    : 'text-rose-600 dark:text-rose-400'
+                }`}
+              >
+                {money(netProfit)}
+              </h3>
+              <p className="mt-0.5 text-[11px] font-medium text-slate-400">
+                Profit - Expenses
+              </p>
+            </div>
+            <div
+              className={`absolute bottom-0 left-0 right-0 h-1 bg-gradient-to-r ${
+                isNetProfitPositive ? 'from-teal-500 to-emerald-600' : 'from-rose-500 to-red-600'
               } opacity-80 group-hover:opacity-100 transition-opacity`}
             />
           </div>
@@ -1066,6 +1186,80 @@ export default function ProfitReport() {
                     </Fragment>
                   );
                 })}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </div>
+
+      {/* Expenses Breakdown Section */}
+      <div className="rounded-2xl border border-slate-200/80 bg-white p-6 shadow-card dark:border-slate-800/80 dark:bg-slate-900">
+        <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
+          <div className="flex items-center gap-2">
+            <div className="flex h-9 w-9 items-center justify-center rounded-xl bg-rose-50 text-rose-600 dark:bg-rose-950/40 dark:text-rose-400">
+              <Wallet size={20} />
+            </div>
+            <div>
+              <h2 className="text-base font-bold text-slate-900 dark:text-white">
+                Expenses in Period
+              </h2>
+              <p className="text-xs text-slate-500 dark:text-slate-400">
+                Operating expenses recorded during the selected date range
+              </p>
+            </div>
+          </div>
+          <div className="flex items-center gap-2">
+            <span className="rounded-full bg-slate-100 px-3 py-1 text-xs font-semibold text-slate-600 dark:bg-slate-800 dark:text-slate-300">
+              {expensesList.length} Expense{expensesList.length === 1 ? '' : 's'}
+            </span>
+            <span className="rounded-full bg-rose-50 px-3 py-1 text-xs font-bold text-rose-600 dark:bg-rose-950/40 dark:text-rose-400">
+              Total: {money(totalExpenses)}
+            </span>
+          </div>
+        </div>
+
+        {expensesList.length === 0 ? (
+          <div className="rounded-xl border border-slate-200/60 p-6 text-center text-xs text-slate-400 dark:border-slate-800">
+            No expenses recorded for this period.
+          </div>
+        ) : (
+          <div className="overflow-x-auto">
+            <table className="min-w-full text-left text-sm">
+              <thead>
+                <tr className="border-b border-slate-200 text-xs font-semibold uppercase tracking-wider text-slate-500 dark:border-slate-800 dark:text-slate-400">
+                  <th className="px-4 py-2.5">Date</th>
+                  <th className="px-4 py-2.5">Expense Name</th>
+                  <th className="px-4 py-2.5">Category</th>
+                  <th className="px-4 py-2.5">Notes</th>
+                  <th className="px-4 py-2.5">Recorded By</th>
+                  <th className="px-4 py-2.5 text-right">Amount</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-100 dark:divide-slate-800/60">
+                {expensesList.map((exp, idx) => (
+                  <tr key={exp._id || idx} className="hover:bg-slate-50/50 dark:hover:bg-slate-800/30">
+                    <td className="px-4 py-3 text-xs text-slate-500 dark:text-slate-400 whitespace-nowrap">
+                      {formatDate(exp.date)}
+                    </td>
+                    <td className="px-4 py-3 font-semibold text-slate-900 dark:text-white">
+                      {exp.name}
+                    </td>
+                    <td className="px-4 py-3">
+                      <span className="inline-flex items-center rounded-full bg-slate-100 px-2.5 py-0.5 text-xs font-semibold text-slate-700 dark:bg-slate-800 dark:text-slate-300">
+                        {exp.category || 'Other'}
+                      </span>
+                    </td>
+                    <td className="px-4 py-3 text-xs text-slate-500 dark:text-slate-400 max-w-xs truncate">
+                      {exp.description || '—'}
+                    </td>
+                    <td className="px-4 py-3 text-xs text-slate-500 dark:text-slate-400">
+                      {exp.createdBy || '—'}
+                    </td>
+                    <td className="px-4 py-3 text-right font-bold text-rose-600 dark:text-rose-400 whitespace-nowrap">
+                      {money(exp.amount)}
+                    </td>
+                  </tr>
+                ))}
               </tbody>
             </table>
           </div>
